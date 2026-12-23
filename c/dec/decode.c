@@ -1997,21 +1997,35 @@ static BROTLI_INLINE BROTLI_BOOL CheckInputAmount(
     }                                           \
   }
 
-/* The source starts before dst in the same contiguous buffer. Double the
-   available prefix after each copy so that memcpy never sees overlap. */
-static void CopyRepeatedBytes(uint8_t* dst, int distance, int length) {
-  const uint8_t* src = dst - distance;
+/* The destination fits before the end of the ring buffer. */
+static BROTLI_NOINLINE void CopyRepeatedBytes(
+    BrotliDecoderState* s, int pos, size_t length) {
+  uint8_t* dst = &s->ringbuffer[pos];
+  const uint8_t* src;
+  size_t distance = (size_t)s->distance_code;
   if (distance == 1) {
-    memset(dst, *src, (size_t)length);
+    memset(dst, s->ringbuffer[(pos - 1) & s->ringbuffer_mask], length);
     return;
   }
+  if (s->distance_code > pos) {
+    /* Copy the part of the source at the end of the ring first. It can
+       overlap the destination when the distance exceeds half the ring. */
+    size_t tail = distance - (size_t)pos;
+    size_t n = BROTLI_MIN(size_t, tail, length);
+    memmove(dst, s->ringbuffer_end - tail, n);
+    if (n == length) return;
+    dst += n;
+    length -= n;
+  }
+  /* Double the available prefix so each memcpy is non-overlapping. */
+  src = dst - distance;
   while (distance < length) {
-    memcpy(dst, src, (size_t)distance);
+    memcpy(dst, src, distance);
     dst += distance;
     length -= distance;
     distance *= 2;
   }
-  memcpy(dst, src, (size_t)length);
+  memcpy(dst, src, length);
 }
 
 static BROTLI_INLINE BrotliDecoderErrorCode ProcessCommandsInternal(
@@ -2382,8 +2396,8 @@ CommandPostWrapCopy:
   if (i > 0) {
     int length = BROTLI_MIN(int, i, s->ringbuffer_size - pos);
     i -= length;
-    if (length >= 32 && s->distance_code <= pos) {
-      CopyRepeatedBytes(&s->ringbuffer[pos], s->distance_code, length);
+    if (length >= 32) {
+      CopyRepeatedBytes(s, pos, (size_t)length);
       pos += length;
     } else {
       while (--length >= 0) {
@@ -2392,7 +2406,7 @@ CommandPostWrapCopy:
         ++pos;
       }
     }
-    if (pos == s->ringbuffer_size) {
+    if (BROTLI_PREDICT_FALSE(pos == s->ringbuffer_size)) {
       s->state = BROTLI_STATE_COMMAND_POST_WRITE_2;
       goto saveStateAndReturn;
     }

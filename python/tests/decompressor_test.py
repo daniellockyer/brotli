@@ -55,6 +55,26 @@ def test_decompress_with_limit(compressed_name, original_name):
   assert original == decompressed
 
 
+@pytest.mark.parametrize('period', [1, 2, 15, 16, 17, 31, 32, 33, 1008])
+@pytest.mark.parametrize('tail', [0, 31, 32, 33])
+def test_repeated_copy_across_windows(period, tail):
+  # With a 1 KiB window the largest distance is 1008. End on or just
+  # after a window boundary and drain output in multiple calls.
+  seed = bytes((i * 13 + i // 251) % 256 for i in range(period))
+  size = 128 * 1024 + tail
+  original = (seed * (size // period + 1))[:size]
+  compressed = brotli.compress(original, quality=5, lgwin=10)
+  decoder = brotli.Decompressor()
+  output = bytearray()
+  chunks = iter(_test_utils.chunk_input(compressed, 1))
+  while not decoder.is_finished():
+    chunk = next(chunks, b'') if decoder.can_accept_more_data() else b''
+    previous = len(output)
+    output.extend(decoder.process(chunk, output_buffer_limit=1024))
+    assert chunk or len(output) > previous or decoder.is_finished()
+  assert output == original
+
+
 def test_too_much_input():
   decompressor = brotli.Decompressor()
   compressed = _test_utils.take_input('zerosukkanooa.compressed')
