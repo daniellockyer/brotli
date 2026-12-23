@@ -243,8 +243,10 @@ typedef struct BrotliMetablockHeaderArena {
 } BrotliMetablockHeaderArena;
 
 typedef struct BrotliMetablockBodyArena {
+  const HuffmanCode* literal_trees[1 << BROTLI_LITERAL_CONTEXT_BITS];
   uint8_t dist_extra_bits[544];
-  brotli_reg_t dist_offset[544];
+  /* Distance offsets are bounded by BROTLI_MAX_ALLOWED_DISTANCE. */
+  uint32_t dist_offset[544];
 } BrotliMetablockBodyArena;
 
 struct BrotliDecoderStateStruct {
