@@ -242,6 +242,12 @@ typedef struct BrotliMetablockHeaderArena {
   HuffmanCode context_map_table[BROTLI_HUFFMAN_MAX_SIZE_272];
 } BrotliMetablockHeaderArena;
 
+typedef enum {
+  BROTLI_LITERAL_SINGLE_TREE,
+  BROTLI_LITERAL_DIRECT,
+  BROTLI_LITERAL_CACHED
+} BrotliLiteralLookup;
+
 typedef struct BrotliMetablockBodyArena {
   const HuffmanCode* literal_trees[1 << BROTLI_LITERAL_CONTEXT_BITS];
   uint8_t dist_extra_bits[544];
@@ -293,9 +299,7 @@ struct BrotliDecoderStateStruct {
   HuffmanTreeGroup distance_hgroup;
   HuffmanCode* block_type_trees;
   HuffmanCode* block_len_trees;
-  /* This is true if the literal context map histogram type always matches the
-     block type. It is then not needed to keep the context (faster decoding). */
-  int trivial_literal_context;
+  BrotliLiteralLookup literal_lookup;
   /* Distance context is actual after command is decoded and before distance is
      computed. After distance computation it is used as a temporary variable. */
   int distance_context;
