@@ -1997,6 +1997,23 @@ static BROTLI_INLINE BROTLI_BOOL CheckInputAmount(
     }                                           \
   }
 
+/* The source starts before dst in the same contiguous buffer. Double the
+   available prefix after each copy so that memcpy never sees overlap. */
+static void CopyRepeatedBytes(uint8_t* dst, int distance, int length) {
+  const uint8_t* src = dst - distance;
+  if (distance == 1) {
+    memset(dst, *src, (size_t)length);
+    return;
+  }
+  while (distance < length) {
+    memcpy(dst, src, (size_t)distance);
+    dst += distance;
+    length -= distance;
+    distance *= 2;
+  }
+  memcpy(dst, src, (size_t)length);
+}
+
 static BROTLI_INLINE BrotliDecoderErrorCode ProcessCommandsInternal(
     int safe, BrotliDecoderState* s) {
   int pos = s->pos;
@@ -2361,16 +2378,23 @@ CommandPostDecodeLiterals:
     goto CommandBegin;
   }
 CommandPostWrapCopy:
-  {
-    int wrap_guard = s->ringbuffer_size - pos;
-    while (--i >= 0) {
-      s->ringbuffer[pos] =
-          s->ringbuffer[(pos - s->distance_code) & s->ringbuffer_mask];
-      ++pos;
-      if (BROTLI_PREDICT_FALSE(--wrap_guard == 0)) {
-        s->state = BROTLI_STATE_COMMAND_POST_WRITE_2;
-        goto saveStateAndReturn;
+  /* A copy ending exactly at the boundary resumes here with i == 0. */
+  if (i > 0) {
+    int length = BROTLI_MIN(int, i, s->ringbuffer_size - pos);
+    i -= length;
+    if (length >= 32 && s->distance_code <= pos) {
+      CopyRepeatedBytes(&s->ringbuffer[pos], s->distance_code, length);
+      pos += length;
+    } else {
+      while (--length >= 0) {
+        s->ringbuffer[pos] =
+            s->ringbuffer[(pos - s->distance_code) & s->ringbuffer_mask];
+        ++pos;
       }
+    }
+    if (pos == s->ringbuffer_size) {
+      s->state = BROTLI_STATE_COMMAND_POST_WRITE_2;
+      goto saveStateAndReturn;
     }
   }
   if (s->meta_block_remaining_len <= 0) {
