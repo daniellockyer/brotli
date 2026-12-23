@@ -82,6 +82,28 @@ def test_changing_limit():
     assert original == decompressed
 
 
+@pytest.mark.parametrize('chunk_size', [1, 7, 64])
+def test_literal_context_switches(chunk_size):
+  # One insert command spans six literal blocks (32, 31, 32, 31, 32, 32).
+  # The first two block types select A/B by the low bit of the last byte,
+  # with opposite maps. The third always selects A. Each nontrivial map
+  # is used both below and at the threshold for caching the tree pointers.
+  compressed = bytes.fromhex(
+      'a2176044a21c0008a5aaaaaaaaaaaaaa6a5555555555555515'
+      '0000000000000000111442015c00bcef1f'
+  )
+  expected = (
+      b'AB' * 16 + b'B' * 31 + b'A' * 32
+      + b'BA' * 15 + b'B' + b'B' * 32 + b'A' * 32
+  )
+  decoder = brotli.Decompressor()
+  output = bytearray()
+  for chunk in _test_utils.chunk_input(compressed, chunk_size):
+    output.extend(decoder.process(chunk))
+  assert decoder.is_finished()
+  assert output == expected
+
+
 def test_garbage_appended():
   decompressor = brotli.Decompressor()
   with pytest.raises(brotli.error):

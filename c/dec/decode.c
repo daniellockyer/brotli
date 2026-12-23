@@ -1244,8 +1244,23 @@ static BROTLI_INLINE void PrepareLiteralDecoding(BrotliDecoderState* s) {
   brotli_reg_t context_offset = block_type << BROTLI_LITERAL_CONTEXT_BITS;
   s->context_map_slice = s->context_map + context_offset;
   trivial = s->trivial_literal_contexts[block_type >> 5];
-  s->trivial_literal_context = (trivial >> (block_type & 31)) & 1;
-  s->literal_htree = s->literal_hgroup.htrees[s->context_map_slice[0]];
+  if ((trivial >> (block_type & 31)) & 1) {
+    s->literal_lookup = BROTLI_LITERAL_SINGLE_TREE;
+    s->literal_htree = s->literal_hgroup.htrees[s->context_map_slice[0]];
+  } else if (s->block_length[0] < 32 ||
+             (s->num_block_types[0] == 1 && s->meta_block_remaining_len < 32)) {
+    /* A short block cannot amortize resolving all 64 contexts. */
+    s->literal_lookup = BROTLI_LITERAL_DIRECT;
+  } else {
+    /* Resolve the context map once per literal block to avoid a dependent
+       lookup for each decoded literal. */
+    size_t i;
+    s->literal_lookup = BROTLI_LITERAL_CACHED;
+    for (i = 0; i < (1u << BROTLI_LITERAL_CONTEXT_BITS); ++i) {
+      s->arena.body.literal_trees[i] =
+          s->literal_hgroup.htrees[s->context_map_slice[i]];
+    }
+  }
   context_mode = s->context_modes[block_type] & 3;
   s->context_lookup = BROTLI_CONTEXT_LUT(context_mode);
 }
@@ -1843,7 +1858,7 @@ static void CalculateDistanceLut(BrotliDecoderState* s) {
   /* Fill direct codes. */
   for (j = 0; j < ndirect; ++j) {
     b->dist_extra_bits[i] = 0;
-    b->dist_offset[i] = j + 1;
+    b->dist_offset[i] = (uint32_t)(j + 1);
     ++i;
   }
 
@@ -1852,8 +1867,9 @@ static void CalculateDistanceLut(BrotliDecoderState* s) {
     brotli_reg_t base = ndirect + ((((2 + half) << bits) - 4) << npostfix) + 1;
     /* Always fill the complete group. */
     for (j = 0; j < postfix; ++j) {
+      BROTLI_DCHECK(base + j <= BROTLI_MAX_ALLOWED_DISTANCE);
       b->dist_extra_bits[i] = (uint8_t)bits;
-      b->dist_offset[i] = base + j;
+      b->dist_offset[i] = (uint32_t)(base + j);
       ++i;
     }
     bits = bits + half;
@@ -2053,7 +2069,7 @@ CommandInner:
     s->state = BROTLI_STATE_COMMAND_INNER;
   }
   /* Read the literals in the command. */
-  if (s->trivial_literal_context) {
+  if (s->literal_lookup == BROTLI_LITERAL_SINGLE_TREE) {
     brotli_reg_t bits;
     brotli_reg_t value;
     PreloadSymbol(safe, s->literal_htree, br, &bits, &value);
@@ -2124,6 +2140,7 @@ CommandInner:
       } while (--i != 0);
     }
   } else {
+    const BrotliLiteralLookup lookup = s->literal_lookup;
     uint8_t p1 = s->ringbuffer[(pos - 1) & s->ringbuffer_mask];
     uint8_t p2 = s->ringbuffer[(pos - 2) & s->ringbuffer_mask];
     do {
@@ -2139,7 +2156,11 @@ CommandInner:
       }
       context = BROTLI_CONTEXT(p1, p2, s->context_lookup);
       BROTLI_LOG_UINT(context);
-      hc = s->literal_hgroup.htrees[s->context_map_slice[context]];
+      if (lookup == BROTLI_LITERAL_CACHED) {
+        hc = s->arena.body.literal_trees[context];
+      } else {
+        hc = s->literal_hgroup.htrees[s->context_map_slice[context]];
+      }
       p2 = p1;
       if (!safe) {
         p1 = (uint8_t)ReadSymbol(hc, br);
